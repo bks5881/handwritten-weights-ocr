@@ -1,0 +1,10 @@
+__pycache__/
+.venv/
+*.npz
+# build intermediates; the three finished models are kept
+ocr/chars*.onnx
+ocr/detector.onnx
+ocr/detector_rows.json
+ocr/hand_edits.json
+data/
+.DS_Store

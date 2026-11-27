@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hand-written-weights OCR</title>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
+<style>
+  :root { --bg:#f5f5f1; --panel:#fff; --ink:#1b1e23; --muted:#666c75; --line:#e1e1da; --accent:#2f6f52; --soft:#e7f1ec; --box:#d6362b; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#15171a; --panel:#1e2125; --ink:#e7e8ea; --muted:#9aa0a8; --line:#2f3338; --accent:#7cc198; --soft:#22332a; --box:#ff6b5e; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:var(--bg); color:var(--ink); }
+  header { max-width:1400px; margin:0 auto; padding:28px 24px 8px; }
+  h1 { margin:0 0 6px; font-size:24px; font-weight:680; letter-spacing:-.01em; }
+  header p { margin:0; color:var(--muted); max-width:70ch; }
+  main { max-width:1400px; margin:0 auto; padding:16px 24px 48px; }
+  .facts { display:flex; flex-wrap:wrap; gap:8px; margin:14px 0 18px; padding:0; list-style:none; }
+  .facts li { background:var(--panel); border:1px solid var(--line); border-radius:999px; padding:4px 12px; font-size:13px; color:var(--muted); }
+  .facts b { color:var(--ink); font-weight:600; }
+  #drop { border:2px dashed var(--line); border-radius:12px; background:var(--panel); padding:22px; text-align:center; cursor:pointer; transition:.15s; }
+  #drop.over { border-color:var(--accent); background:var(--soft); }
+  #drop strong { display:block; font-size:16px; }
+  #drop span { color:var(--muted); font-size:13px; }
+  button { font:inherit; font-size:13px; padding:6px 12px; border-radius:7px; border:1px solid var(--line); background:var(--panel); color:var(--ink); cursor:pointer; }
+  button:hover:not(:disabled) { border-color:var(--accent); }
+  button:disabled { opacity:.5; cursor:default; }
+  .row { display:flex; gap:8px; justify-content:center; margin-top:12px; flex-wrap:wrap; }
+  #status { margin:14px 0 6px; min-height:22px; color:var(--muted); font-size:13px; font-variant-numeric:tabular-nums; }
+  #status b { color:var(--ink); }
+  .spin { display:inline-block; width:12px; height:12px; border:2px solid var(--line); border-top-color:var(--accent); border-radius:50%; animation:s .8s linear infinite; vertical-align:-1px; margin-right:6px; }
+  @keyframes s { to { transform:rotate(360deg); } }
+  #result { display:grid; grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); gap:16px; }
+  #result[hidden] { display:none; }
+  @media (max-width:900px) { #result { grid-template-columns:1fr; } }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px; min-width:0; }
+  .card h2 { margin:0 0 10px; font-size:13px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; display:flex; justify-content:space-between; align-items:center; }
+  .imgwrap { position:relative; border:1px solid var(--line); border-radius:6px; overflow:hidden; background:#fff; }
+  .imgwrap canvas { display:block; width:100%; height:auto; }
+  .imgwrap svg { position:absolute; inset:0; width:100%; height:100%; }
+  .imgwrap rect { fill:transparent; stroke:var(--box); stroke-width:1.5; vector-effect:non-scaling-stroke; cursor:pointer; }
+  .imgwrap rect.hi { fill:var(--box); fill-opacity:.2; stroke-width:2.5; }
+  #text { font:14px/1.7 ui-serif, Georgia, serif; overflow:auto; max-height:1000px; }
+  #text .ln { margin:0 0 2px; }
+  #text .w { border-radius:3px; padding:0 1px; cursor:default; }
+  #text .w.hi { background:var(--soft); outline:1px solid var(--accent); }
+  details { margin-top:22px; color:var(--muted); font-size:14px; max-width:80ch; }
+  details summary { cursor:pointer; color:var(--ink); font-weight:600; }
+  details li { margin:4px 0; }
+  a { color:var(--accent); }
+  .err { color:#c0392b; }
+</style>
+</head>
+<body>
+<header>
+  <h1>OCR with hand-written weights</h1>
+  <p>A small OCR built from scratch as an experiment: the model weights were written and computed directly, with no
+     gradient training. Two ONNX models run right here in your browser. Your image never leaves this page.</p>
+</header>
+<main>
+  <ul class="facts">
+    <li><b>Detector</b> 8 KB, 41 weights</li>
+    <li><b>Recogniser</b> 3.3 MB</li>
+    <li><b>Clean typeset text</b> under 1% character errors</li>
+    <li><b>Runs on</b> CPU, in the browser</li>
+  </ul>
+
+  <div id="drop">
+    <strong>Drop an image of a page here</strong>
+    <span>PNG or JPG · or click to choose a file · dark text on a light background works best</span>
+    <div class="row">
+      <button id="sample1" type="button" disabled>Try a sample report page</button>
+      <button id="sample2" type="button" disabled>Try a sample in mixed fonts</button>
+    </div>
+    <input id="file" type="file" accept="image/*" hidden>
+  </div>
+
+  <div id="status"><span class="spin"></span>Loading models…</div>
+
+  <div id="result" hidden>
+    <div class="card">
+      <h2>Page and detected words <button id="toggle" type="button">Hide boxes</button></h2>
+      <div class="imgwrap"><canvas id="canvas"></canvas><svg id="overlay" preserveAspectRatio="none"></svg></div>
+    </div>
+    <div class="card">
+      <h2>Recognised text <button id="copy" type="button">Copy</button></h2>
+      <div id="text"></div>
+    </div>
+  </div>
+
+  <details>
+    <summary>How it works, and what it can't do</summary>
+    <ul>
+      <li><b>Detector</b> (<code>text_detector.onnx</code>): estimates paper and ink levels, estimates the local line height, and
+          joins the letters of each word into one blob. It has 41 weights.</li>
+      <li><b>Recogniser</b> (<code>word_recognizer.onnx</code>): finds the characters in a word, tries cutting wide ones where they are
+          thinnest, detects enclosed holes, and matches each character against stored shapes. About 40% of those shapes are
+          letters described stroke by stroke by hand; the rest are computed from system fonts by clustering.</li>
+      <li><b>Dictionary step</b> (JavaScript, not a network): when a word isn't in the word list, it searches the recogniser's
+          runner-up guesses for a combination that is.</li>
+      <li><b>Works on:</b> clean printed English, sans-serif fonts best, one column, capitals at least about 15 pixels tall.</li>
+      <li><b>Doesn't work on:</b> joined handwriting, receipts and low-quality scans, photos, coloured or patterned backgrounds,
+          light text on dark, multi-column layouts, tables, languages other than English.</li>
+    </ul>
+    <p>Code and models: <a id="repo" href="https://github.com/bks5881/handwritten-weights-ocr">github.com/bks5881/handwritten-weights-ocr</a></p>
+  </details>
+</main>
+
+<script src="ocr.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+const drop = $("#drop"), fileIn = $("#file"), statusEl = $("#status");
+let ready = false, busy = false;
+const setStatus = (html, spin) => { statusEl.innerHTML = (spin ? '<span class="spin"></span>' : "") + html; };
+const esc = s => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+OCR.load("./", m => setStatus(m, true)).then(() => {
+  ready = true; $("#sample1").disabled = $("#sample2").disabled = false;
+  setStatus("Ready. Drop an image or try a sample.");
+}).catch(e => setStatus(`<span class="err">Could not load the models: ${esc(String(e))}</span>`));
+
+drop.addEventListener("click", e => { if (e.target.tagName !== "BUTTON") fileIn.click(); });
+fileIn.addEventListener("change", () => { const f = fileIn.files[0]; fileIn.value = ""; if (f) runFile(f); });
+["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
+drop.addEventListener("drop", e => { const f = e.dataTransfer.files[0]; if (f) runFile(f); });
+$("#sample1").addEventListener("click", e => { e.stopPropagation(); runUrl("samples/report.png"); });
+$("#sample2").addEventListener("click", e => { e.stopPropagation(); runUrl("samples/fonts.png"); });
+$("#toggle").addEventListener("click", () => {
+  const o = $("#overlay"); o.style.display = o.style.display === "none" ? "" : "none";
+  $("#toggle").textContent = o.style.display === "none" ? "Show boxes" : "Hide boxes";
+});
+$("#copy").addEventListener("click", async () => {
+  await navigator.clipboard.writeText($("#text").dataset.plain || ""); $("#copy").textContent = "Copied";
+  setTimeout(() => ($("#copy").textContent = "Copy"), 1200);
+});
+
+function runFile(file) {
+  if (!file.type.startsWith("image/")) { setStatus('<span class="err">Please use an image file (PNG or JPG). PDFs need to be exported as images first.</span>'); return; }
+  const url = URL.createObjectURL(file); runUrl(url, file.name).finally(() => URL.revokeObjectURL(url));
+}
+
+async function runUrl(url, name) {
+  if (!ready || busy) return;
+  busy = true;
+  try {
+    const img = new Image(); img.src = url; await img.decode();
+    const MAX = 2600, k = Math.min(1, MAX / Math.max(img.naturalWidth, img.naturalHeight));
+    const W = Math.round(img.naturalWidth * k), H = Math.round(img.naturalHeight * k);
+    const canvas = $("#canvas"); canvas.width = W; canvas.height = H;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, H); ctx.drawImage(img, 0, 0, W, H);
+    $("#result").hidden = false; $("#overlay").innerHTML = ""; $("#text").innerHTML = "";
+    $("#overlay").setAttribute("viewBox", `0 0 ${W} ${H}`);
+    await new Promise(r => setTimeout(r, 30));
+    const res = await OCR.read(ctx.getImageData(0, 0, W, H), m => setStatus(m, true));
+    show(res);
+    setStatus(`<b>${res.words.length}</b> words · finding words <b>${res.times.detect.toFixed(1)} s</b> · reading them <b>${res.times.recognise.toFixed(1)} s</b>` +
+              ` · image ${W}×${H}${k < 1 ? " (scaled down)" : ""}`);
+  } catch (e) {
+    setStatus(`<span class="err">Something went wrong: ${esc(String(e && e.message || e))}</span>`);
+  } finally { busy = false; }
+}
+
+function show(res) {
+  $("#overlay").innerHTML = res.words.map((w, i) =>
+    `<rect data-i="${i}" x="${w.box[0]}" y="${w.box[1]}" width="${w.box[2] - w.box[0]}" height="${w.box[3] - w.box[1]}"><title>${esc(w.text)}</title></rect>`).join("");
+  const lines = new Map();
+  res.words.forEach((w, i) => { if (!lines.has(w.line)) lines.set(w.line, []); lines.get(w.line).push(`<span class="w" data-i="${i}">${esc(w.text)}</span>`); });
+  const t = $("#text");
+  t.innerHTML = [...lines.keys()].sort((a, b) => a - b).map(k => `<p class="ln">${lines.get(k).join(" ")}</p>`).join("") || "<p>No text found.</p>";
+  t.dataset.plain = res.text;
+  const hi = (i, on, scroll) => {
+    document.querySelector(`#overlay rect[data-i="${i}"]`)?.classList.toggle("hi", on);
+    const s = document.querySelector(`#text .w[data-i="${i}"]`); s?.classList.toggle("hi", on);
+    if (on && scroll) s?.scrollIntoView({ block: "nearest" });
+  };
+  document.querySelectorAll("#overlay rect").forEach(r => { r.onmouseenter = () => hi(r.dataset.i, true, true); r.onmouseleave = () => hi(r.dataset.i, false); });
+  document.querySelectorAll("#text .w").forEach(s => { s.onmouseenter = () => hi(s.dataset.i, true); s.onmouseleave = () => hi(s.dataset.i, false); });
+}
+</script>
+</body>
+</html>
